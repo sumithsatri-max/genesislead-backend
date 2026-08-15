@@ -4,6 +4,7 @@ const cors=require("cors");
 const helmet=require("helmet");
 const rateLimit=require("express-rate-limit");
 const mongoose=require("mongoose");
+const nodemailer=require("nodemailer");
 
 const app=express();
 const PORT=process.env.PORT||5000;
@@ -43,6 +44,61 @@ leadSchema.index({createdAt:-1});
 leadSchema.index({status:1});
 const Lead=mongoose.model("Lead",leadSchema);
 
+const emailTransporter = process.env.SMTP_USER && process.env.SMTP_PASS
+  ? nodemailer.createTransport({
+      host: process.env.SMTP_HOST || "mail.privateemail.com",
+      port: Number(process.env.SMTP_PORT || 465),
+      secure: String(process.env.SMTP_SECURE || "true") === "true",
+      auth: {
+        user: process.env.SMTP_USER,
+        pass: process.env.SMTP_PASS
+      }
+    })
+  : null;
+
+async function sendLeadNotification(lead) {
+  if (!emailTransporter || !process.env.LEAD_NOTIFICATION_EMAIL) {
+    console.warn("Lead email notification is not configured; lead was still saved to MongoDB.");
+    return;
+  }
+
+  const recipient = process.env.LEAD_NOTIFICATION_EMAIL;
+  const lines = [
+    "New GenesisLead enquiry",
+    "",
+    `Name: ${lead.full_name}`,
+    `Designation: ${lead.designation || "-"}`,
+    `Business email: ${lead.business_email}`,
+    `Phone: ${lead.phone}`,
+    `Country: ${lead.country || "-"}`,
+    `Preferred contact: ${lead.preferred_contact || "-"}`,
+    `Company: ${lead.company}`,
+    `Website: ${lead.website || "-"}`,
+    `Industry: ${lead.industry}`,
+    `Company size: ${lead.company_size || "-"}`,
+    `Target market: ${lead.target_market || "-"}`,
+    `Lead target: ${lead.lead_target || "-"}`,
+    `Service: ${lead.service}`,
+    `Lead source: ${lead.lead_source || "-"}`,
+    `Sales team: ${lead.sales_team || "-"}`,
+    "",
+    `Goals: ${lead.goals}`,
+    `Notes: ${lead.notes || "-"}`,
+    "",
+    `Lead ID: ${lead._id}`,
+    `Submitted: ${lead.createdAt}`
+  ];
+
+  await emailTransporter.sendMail({
+    from: `GenesisLead <${process.env.SMTP_USER}>`,
+    to: recipient,
+    replyTo: lead.business_email,
+    subject: `New lead: ${lead.company} — ${lead.service}`,
+    text: lines.join("\n")
+  });
+}
+
+
 const clean=(v,n=4000)=>v==null?"":String(v).trim().slice(0,n);
 const emailOK=v=>/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 
@@ -68,6 +124,7 @@ app.post("/api/leads",async(req,res)=>{
     if(!emailOK(lead.business_email)) return res.status(400).json({ok:false,error:"Please provide a valid business email."});
     if(mongoose.connection.readyState!==1) return res.status(503).json({ok:false,error:"Lead database is temporarily unavailable."});
     const created=await Lead.create(lead);
+    try { await sendLeadNotification(created); } catch (emailError) { console.error("Lead email notification failed:", emailError.message); }
     res.status(201).json({ok:true,message:"Lead enquiry received.",leadId:created._id});
   }catch(e){console.error(e);res.status(500).json({ok:false,error:"Unable to submit the enquiry right now."});}
 });
